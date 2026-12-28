@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SENSORA | UMT Wind Observatory</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+<link rel="stylesheet" href="css/style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+
+<body>
+<div class="dashboard app-shell">
+
+<aside class="sidebar">
+    <a class="sidebar-brand" href="#dashboard-home" aria-label="SENSORA home">
+        <span class="sidebar-brand-mark">◉</span>
+        <span class="sidebar-brand-name">SENSORA</span>
+    </a>
+
+    <div class="sidebar-label">WORKSPACE</div>
+    <nav class="sidebar-nav" aria-label="Main navigation">
+        <a class="nav-link active" href="#dashboard-home">
+            <span class="nav-icon">▦</span><span>Dashboard</span>
+        </a>
+        <a class="nav-link" href="#sensor-analytics">
+            <span class="nav-icon">⌁</span><span>Sensor Analytics</span>
+        </a>
+        <a class="nav-link" href="#station-reports">
+            <span class="nav-icon">▤</span><span>Station Reports</span>
+        </a>
+        <a class="nav-link" href="#station-telemetry">
+            <span class="nav-icon">◉</span><span>Device Telemetry</span>
+        </a>
+    </nav>
+
+    <div class="sidebar-spacer"></div>
+
+    <div class="sidebar-status">
+        <span class="sidebar-status-dot" id="sidebarStatusIndicator"></span>
+        <div>
+            <strong id="sidebarStatusText">Connecting</strong>
+            <small>Station connection</small>
+        </div>
+    </div>
+
+    <button class="theme-toggle sidebar-theme-toggle" id="themeToggle" type="button" aria-label="Switch colour theme">
+        ◐ <span>Dark Mode</span>
+    </button>
+
+    <div class="sidebar-footer">UMT WIND OBSERVATORY<br><span>CSM3313 · IoT Computing</span></div>
+</aside>
+
+<div class="main-panel" id="dashboard-home">
+
+<header class="topbar">
+    <div class="brand">
+        <div class="brand-mark">◉</div>
+        <div>
+            <h1>
+                UMT Wind Observatory
+                <span class="status-pill" id="status">
+                    <i id="statusIndicator"></i>
+                    <b id="deviceStatus">CONNECTING</b>
+                </span>
+            </h1>
+            <p>Channel 3621323 · Wind Direction Sensor (Wind Vane)</p>
+        </div>
+    </div>
+
+    <div class="toolbar">
+        <span class="toolbar-label">LIVE MONITORING</span>
+        <button class="icon-button" id="refreshButton" type="button" title="Refresh sensor data">↻</button>
+        <button class="export-button" id="exportCsv" type="button">⇩ Export CSV</button>
+    </div>
+</header>
+
+<main>
+
+<!-- WIND AND SENSOR OVERVIEW -->
+<section class="overview-grid" id="station-overview">
+
+    <article class="card compass-card" id="compass-section">
+        <div class="card-heading">
+            <h2>Wind direction vane</h2>
+            <span class="entry-meta" id="entryMeta">Waiting for data</span>
+        </div>
+
+        <div class="compass-wrap">
+            <div class="degree degree-n">000°</div>
+            <div class="degree degree-e">090°</div>
+            <div class="degree degree-s">180°</div>
+            <div class="degree degree-w">270°</div>
+
+            <div class="compass-face">
+                <div class="compass-ticks"></div>
+                <div class="compass-circle c1"></div>
+                <div class="compass-circle c2"></div>
+
+                <span class="dir dn">N</span>
+                <span class="dir de">E</span>
+                <span class="dir ds">S</span>
+                <span class="dir dw">W</span>
+                <span class="dir dne">NE</span>
+                <span class="dir dse">SE</span>
+                <span class="dir dsw">SW</span>
+                <span class="dir dnw">NW</span>
+
+                <div class="needle" id="needle"></div>
+                <div class="hub"></div>
+            </div>
+        </div>
+
+        <div class="wind-reading">
+            <strong id="compassValue">--°</strong>
+            <span id="compassLabel">WAITING FOR DATA</span>
+        </div>
+
+        <p class="compass-note" id="windNote">
+            Wind direction will appear when a vane sensor is triggered.
+        </p>
+
+        <div class="vane-status">
+            <div><span class="mini-dot"></span><b>North</b><strong id="northState">--</strong><small>Field 6</small></div>
+            <div><span class="mini-dot"></span><b>East</b><strong id="eastState">--</strong><small>Field 7</small></div>
+            <div><span class="mini-dot"></span><b>South</b><strong id="southState">--</strong><small>Field 4</small></div>
+            <div><span class="mini-dot"></span><b>West</b><strong id="westState">--</strong><small>Field 5</small></div>
+        </div>
+    </article>
+
+    <article class="card metrics-card">
+
+        <!-- TEMPERATURE -->
+        <div class="metric-row">
+            <div class="metric-main">
+                <div class="metric-title">
+                    <i class="metric-dot orange"></i>
+                    Air temperature
+                    <span class="steady">LIVE</span>
+                    <span class="change-badge" id="tempChange">--</span>
+                </div>
+                <strong id="temperature">--<small>°C</small></strong>
+                <p id="tempDescription">Ambient temperature</p>
+                <p class="metric-extra" id="feelsLike">Feels like -- °C</p>
+            </div>
+
+            <div class="metric-stats">
+                <span>Min</span><b id="tempMin">--</b>
+                <span>Avg</span><b id="tempAvg">--</b>
+                <span>Max</span><b id="tempMax">--</b>
+            </div>
+
+            <div class="sparkline orange-line" id="tempChart"></div>
+        </div>
+
+        <!-- HUMIDITY -->
+        <div class="metric-row">
+            <div class="metric-main">
+                <div class="metric-title">
+                    <i class="metric-dot blue"></i>
+                    Relative humidity
+                    <span class="steady">LIVE</span>
+                    <span class="change-badge" id="humidityChange">--</span>
+                </div>
+                <strong id="humidity">--<small>%</small></strong>
+                <p id="dewPoint">Dew point -- °C</p>
+                <p class="metric-extra" id="humidityCondition">Humidity condition: --</p>
+
+                <div class="humidity-scale">
+                    <div class="humidity-track">
+                        <span id="humidityMarker"></span>
+                    </div>
+                    <div class="humidity-labels">
+                        <span>Dry</span><span>Comfort</span><span>Humid</span><span>Wet</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="metric-stats">
+                <span>Min</span><b id="humidityMin">--</b>
+                <span>Avg</span><b id="humidityAvg">--</b>
+                <span>Max</span><b id="humidityMax">--</b>
+            </div>
+
+            <div class="sparkline blue-line" id="humidityChart"></div>
+        </div>
+
+        <!-- PRESSURE -->
+        <div class="metric-row">
+            <div class="metric-main">
+                <div class="metric-title">
+                    <i class="metric-dot navy"></i>
+                    Barometric pressure
+                    <span class="steady">LIVE</span>
+                    <span class="change-badge" id="pressureChange">--</span>
+                </div>
+                <strong id="pressure">--<small>hPa</small></strong>
+                <p id="pressureTrend">Pressure tendency: --</p>
+                <p class="metric-extra" id="pressureDescription">Atmospheric pressure</p>
+            </div>
+
+            <div class="metric-stats">
+                <span>Min</span><b id="pressureMin">--</b>
+                <span>Avg</span><b id="pressureAvg">--</b>
+                <span>Max</span><b id="pressureMax">--</b>
+            </div>
+
+            <div class="sparkline navy-line" id="pressureChart"></div>
+        </div>
+
+    </article>
+</section>
+
+
+<!-- STATION STATUS -->
+<section class="status-strip card">
+
+    <div>
+        <span>◷ &nbsp; Last station update</span>
+        <strong id="updated">Waiting for data</strong>
+        <small id="lastAge">--</small>
+    </div>
+
+    <div>
+        <span>⌁ &nbsp; Station connection</span>
+        <strong id="stationStatus">Connecting</strong>
+        <small>ThingSpeak cloud connection</small>
+    </div>
+
+    <div>
+        <span>▥ &nbsp; Wi-Fi signal</span>
+        <strong id="wifiRSSI">-- dBm</strong>
+        <small>Field 8 · RSSI</small>
+    </div>
+
+    <div>
+        <span>☁ &nbsp; Records loaded</span>
+        <strong id="recordsLoaded">0</strong>
+        <small id="entryCount">Channel 3621323</small>
+    </div>
+
+</section>
+
+
+<!-- UPLOAD AND STATION DIAGNOSTICS -->
+<section class="diagnostics card">
+
+    <div class="diagnostic-grid">
+
+        <div>
+            <span>◷ &nbsp; Next 10-min upload</span>
+            <b id="nextUpload">Waiting for data</b>
+            <small id="uploadLast">Last: --</small>
+            <div class="progress-track">
+                <span id="uploadProgress"></span>
+            </div>
+        </div>
+
+        <div>
+            <span>⌁ &nbsp; Station uptime</span>
+            <b id="stationUptime">--</b>
+            <small id="uptimeDetails">Based on available records</small>
+        </div>
+
+        <div>
+            <span>⌁ &nbsp; Wi-Fi signal and entries</span>
+            <b id="wifiQuality">--</b>
+            <small id="wifiEntryDetails">--</small>
+        </div>
+
+        <div>
+            <span>◉ &nbsp; Sea-level QNH reference</span>
+            <div class="qnh-input-row">
+                <input id="qnhReference" type="number" step="0.01" value="1013.25">
+                <span>hPa</span>
+            </div>
+            <small id="qnhDifference">Reference pressure</small>
+        </div>
+
+    </div>
+</section>
+
+
+<!-- DERIVED DIAGNOSTICS -->
+<section class="diagnostics card">
+
+    <div class="section-title">
+        <h2>Derived atmospheric &amp; link diagnostics</h2>
+        <span id="diagnosticSamples">Waiting for samples</span>
+    </div>
+
+    <div class="diagnostic-grid">
+
+        <div>
+            <span>Pressure tendency</span>
+            <b id="pressureTrendDetail">--</b>
+            <small>Based on available samples</small>
+        </div>
+
+        <div>
+            <span>Humidity condition</span>
+            <b id="humidityConditionDetail">--</b>
+            <small>Relative humidity assessment</small>
+        </div>
+
+        <div>
+            <span>Temperature range</span>
+            <b id="temperatureRange">--</b>
+            <small>Min–max observed</small>
+        </div>
+
+        <div>
+            <span>Wind persistence</span>
+            <b id="windPersistence">--</b>
+            <small>Active vane readings</small>
+        </div>
+
+        <div>
+            <span>Sensor data quality</span>
+            <b id="dataQuality">--</b>
+            <small>Valid environmental samples</small>
+        </div>
+
+        <div>
+            <span>Network index</span>
+            <b id="networkIndex">--</b>
+            <small>Firmware-reported Wi-Fi network</small>
+        </div>
+
+    </div>
+</section>
+
+
+<!-- BATTERY AND WAKE TELEMETRY -->
+<section class="telemetry card battery-panel" id="station-telemetry">
+
+    <div class="section-title battery-heading">
+        <div>
+            <h2>Battery &amp; wake telemetry</h2>
+            <p>Live hardware telemetry reported by Raspberry Pi Pico W</p>
+        </div>
+
+        <div class="battery-controls">
+            <button type="button" class="diode-option active" data-diode="0.25">
+                Micro-USB (+0.25 V)
+            </button>
+            <button type="button" class="diode-option" data-diode="0">
+                VSYS pin
+            </button>
+        </div>
+    </div>
+
+    <p class="battery-note" id="battStatusNote">
+        Waiting for live status payload from ThingSpeak.
+    </p>
+
+    <div class="telemetry-grid battery-grid">
+
+        <div>
+            <span>Battery (VSYS)</span>
+            <b id="battVsysVal">--</b>
+            <small id="battCellSub">Estimated cell voltage</small>
+            <em class="battery-tag" id="battSocTag">WAITING</em>
+        </div>
+
+        <div>
+            <span>Discharge rate (OLS)</span>
+            <b id="battRateVal">--</b>
+            <small id="battSpanSub">Least-squares battery history</small>
+            <em class="battery-tag" id="battConfTag">INSUFFICIENT DATA</em>
+        </div>
+
+        <div>
+            <span>Estimated remaining runtime</span>
+            <b id="battEtaVal">--</b>
+            <small id="battEtaSub">Estimated battery runtime</small>
+            <em class="battery-tag" id="battWeekTag">ESTIMATE</em>
+        </div>
+
+        <div>
+            <span>Wake duration</span>
+            <b id="wakeVal">--</b>
+            <small id="wakeSub">Latest firmware reading</small>
+            <em class="battery-tag" id="wakeTag">WAITING</em>
+        </div>
+
+        <div>
+            <span>Cached IP flag</span>
+            <b id="ipCacheVal">--</b>
+            <small id="ipCacheSub">Latest cache flag</small>
+            <em class="battery-tag" id="ipCacheTag">WAITING</em>
+        </div>
+
+        <div>
+            <span>Firmware status</span>
+            <b id="fwFlagVal">--</b>
+            <small id="fwFlagSub">Latest status payload</small>
+            <em class="battery-tag" id="fwFlagTag">WAITING</em>
+        </div>
+
+    </div>
+</section>
+
+
+<!-- RECENT OBSERVATIONS -->
+<section class="observations card" id="station-reports">
+
+    <div class="section-title">
+        <div>
+            <h2>Recent station observations</h2>
+            <p>Latest sensor records received from ThingSpeak</p>
+        </div>
+        <span id="observationCount">Latest records</span>
+    </div>
+
+    <div class="table-scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th>Entry</th>
+                    <th>Local time</th>
+                    <th>Temp (°C)</th>
+                    <th>Humidity (%)</th>
+                    <th>Pressure (hPa)</th>
+                    <th>Wind heading</th>
+                    <th>Wi-Fi RSSI</th>
+                </tr>
+            </thead>
+
+            <tbody id="observationsBody">
+                <tr>
+                    <td colspan="7" class="empty-row">
+                        Waiting for ThingSpeak records...
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</section>
+
+
+<!-- SENSOR TREND CHARTS -->
+<div id="sensor-analytics"></div>
+<section id="windTrendCharts" class="trend-section">
+    <div class="section-title">
+        <div>
+            <h2>Sensor Analytics</h2>
+            <p>Historical environmental sensor readings</p>
+        </div>
+        <span class="trend-live">LIVE DATA</span>
+    </div>
+
+    <div class="trend-grid">
+
+        <!-- Temperature and Humidity -->
+        <article class="card trend-card">
+            <h3>Temperature and Humidity Trend</h3>
+            <p>Temperature (°C) and Humidity (%)</p>
+
+            <div class="trend-canvas">
+                <canvas id="temperatureHumidityChart"></canvas>
+            </div>
+        </article>
+
+        <!-- Barometric Pressure -->
+        <article class="card trend-card">
+            <h3>Barometric Pressure Trend</h3>
+            <p>Atmospheric pressure (hPa)</p>
+
+            <div class="trend-canvas">
+                <canvas id="pressureTrendChart"></canvas>
+            </div>
+        </article>
+
+    </div>
+</section>
+
+
+</main>
+
+<footer>
+    <b>UMT WIND OBSERVATORY</b>
+    <span>SENSORA · IoT Wind Direction Monitoring System · CSM3313 IoT Computing</span>
+</footer>
+
+</div><!-- /.main-panel -->
+
+</div><!-- /.app-shell -->
+
+<script src="js/dashboard.js"></script>
+</body>
+</html>
