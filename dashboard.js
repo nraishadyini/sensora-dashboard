@@ -1,12 +1,6 @@
 "use strict";
 
 /* =========================================================
-   SENSORA - UMT WIND OBSERVATORY
-   1-minute sampling / 10-minute average upload dashboard
-   ========================================================= */
-
-
-/* =========================================================
    1. CONFIGURATION
    ========================================================= */
 
@@ -1393,40 +1387,29 @@ function estimateBatterySOC(voltage) {
     }
 
     const curve = [
-        [3.20, 0],
-        [3.40, 5],
-        [3.50, 10],
-        [3.60, 20],
-        [3.70, 35],
-        [3.75, 50],
-        [3.80, 65],
-        [3.90, 80],
-        [4.00, 90],
-        [4.10, 95],
+        [3.20, 0], [3.35, 3], [3.45, 7], [3.55, 14],
+        [3.65, 25], [3.72, 38], [3.78, 50], [3.84, 62],
+        [3.90, 72], [3.98, 82], [4.06, 90], [4.13, 96],
         [4.20, 100]
     ];
 
     if (voltage <= curve[0][0]) return 0;
+    if (voltage >= curve[curve.length - 1][0]) return 100;
 
-    if (voltage >= curve[curve.length - 1][0]) {
-        return 100;
-    }
+    for (let i = 1; i < curve.length; i++) {
 
-    for (let i = 0; i < curve.length - 1; i++) {
+        if (voltage <= curve[i][0]) {
 
-        const [v1, p1] = curve[i];
-        const [v2, p2] = curve[i + 1];
+            const [v0, s0] = curve[i - 1];
+            const [v1, s1] = curve[i];
 
-        if (voltage >= v1 && voltage <= v2) {
-
-            const ratio =
-                (voltage - v1) / (v2 - v1);
-
-            return p1 + ratio * (p2 - p1);
+            return Math.round(
+                s0 + ((voltage - v0) / (v1 - v0)) * (s1 - s0)
+            );
         }
     }
 
-    return null;
+    return 100;
 }
 
 
@@ -1436,17 +1419,14 @@ function estimateBatterySOC(voltage) {
 
 function calculateDischargeRate(history) {
 
-    if (
-        !Array.isArray(history) ||
-        history.length < 3
-    ) {
+    if (!Array.isArray(history) || history.length < 4) {
         return null;
     }
 
     const startTime = history[0].time;
 
     const x = history.map(item =>
-        (item.time - startTime) / 3600000
+        (item.time - startTime) / 86400000
     );
 
     const y = history.map(item => item.voltage);
@@ -1461,23 +1441,17 @@ function calculateDischargeRate(history) {
     let denominator = 0;
 
     for (let i = 0; i < x.length; i++) {
-
-        numerator +=
-            (x[i] - meanX) * (y[i] - meanY);
-
-        denominator +=
-            Math.pow(x[i] - meanX, 2);
+        numerator += (x[i] - meanX) * (y[i] - meanY);
+        denominator += Math.pow(x[i] - meanX, 2);
     }
 
     if (denominator === 0) return null;
 
     return {
-
         slope: numerator / denominator,
-
         samples: history.length,
-
-        spanHours: Math.max(...x)
+        spanDays: Math.max(...x),
+        spanHours: Math.max(...x) * 24
     };
 }
 
@@ -1491,29 +1465,19 @@ function estimateRuntime(voltage, dischargeRate) {
         return null;
     }
 
-    return Math.max(
-        0,
-        (voltage - 3.20) / Math.abs(dischargeRate)
-    );
+    // dischargeRate is volts per day; project to the 3.20V nominal cutoff.
+    return Math.max(0, (voltage - 3.20) / Math.abs(dischargeRate) * 24);
 }
 
 function formatRuntime(hours) {
 
-    if (!Number.isFinite(hours)) {
-        return "--";
-    }
+    if (!Number.isFinite(hours)) return "--";
 
-    if (hours < 1) {
-        return `${Math.round(hours * 60)} min`;
-    }
-
-    if (hours < 48) {
-        return `${hours.toFixed(1)} hours`;
-    }
+    if (hours < 1) return `${Math.round(hours * 60)} min`;
+    if (hours < 48) return `${hours.toFixed(1)} hours`;
 
     return `${(hours / 24).toFixed(1)} days`;
 }
-
 
 
 /* =========================================================
@@ -1526,35 +1490,31 @@ function updateBatteryHistory(feeds) {
 
     feeds.forEach(feed => {
 
-        const firmware =
-            parseFirmwareStatus(feed.status);
+        const firmware = parseFirmwareStatus(feed.status);
 
         if (
             firmware &&
             firmware.voltage !== null &&
+            firmware.voltage > 0 &&
+            firmware.voltage < 4.4 &&
             feed.created_at
         ) {
 
-            const timestamp =
-                new Date(feed.created_at).getTime();
+            const timestamp = new Date(feed.created_at).getTime();
 
             if (Number.isFinite(timestamp)) {
-
                 batteryVoltageHistory.push({
-
                     time: timestamp,
-
-                    voltage: calculateBatteryVoltage(
-                        firmware.voltage
-                    )
+                    voltage: calculateBatteryVoltage(firmware.voltage)
                 });
             }
         }
     });
 
-    batteryVoltageHistory.sort(
-        (a, b) => a.time - b.time
-    );
+    batteryVoltageHistory.sort((a, b) => a.time - b.time);
+
+    // Friend's dashboard defaults to the latest 60 observations.
+    batteryVoltageHistory = batteryVoltageHistory.slice(-60);
 
     updateBatteryDischarge();
 }
@@ -1566,110 +1526,85 @@ function updateBatteryHistory(feeds) {
 
 function updateBatteryDischarge() {
 
-    const result =
-        calculateDischargeRate(batteryVoltageHistory);
+    const result = calculateDischargeRate(batteryVoltageHistory);
+    const latest = batteryVoltageHistory[batteryVoltageHistory.length - 1];
 
-    const latest = batteryVoltageHistory[
-        batteryVoltageHistory.length - 1
-    ];
-
-    if (!result || !latest) {
+    if (!result || !latest || result.samples < 4 || result.spanHours < 1) {
 
         setText("battRateVal", "--");
-
         setText(
             "battSpanSub",
-            "Waiting for more voltage readings"
+            result
+                ? `Need ≥1 h battery span (${result.spanHours.toFixed(1)} h)`
+                : "Need at least 4 valid battery readings"
         );
-
-        setText(
-            "battConfTag",
-            "INSUFFICIENT DATA"
-        );
-
+        setText("battConfTag", "SHORT SPAN");
         setText("battEtaVal", "--");
-
         setText(
             "battEtaSub",
-            "More voltage history required"
+            "Requires at least 4 readings across 1 hour"
         );
-
+        setText("battWeekTag", "PENDING");
         return;
     }
 
-    const durationMinutes =
-        result.spanHours * 60;
-
-    setText(
-        "battSpanSub",
-        `${result.samples} samples · ${durationMinutes.toFixed(0)} minutes`
-    );
+    const rateMvDay = result.slope * 1000;
+    const cellVoltage = latest.voltage;
+    const daysBrownout = rateMvDay < -2
+        ? Math.max(0, (cellVoltage - 3.35) / (-result.slope))
+        : null;
+    const daysNominal = rateMvDay < -2
+        ? Math.max(0, (cellVoltage - 3.20) / (-result.slope))
+        : null;
 
     setText(
         "battRateVal",
-        result.slope < 0
-            ? `${Math.abs(result.slope).toFixed(4)} V/hour`
-            : "No discharge detected"
+        `${rateMvDay >= 0 ? "+" : ""}${rateMvDay.toFixed(0)} mV/day`
     );
 
-    if (
-        result.samples < 3 ||
-        durationMinutes < 30
-    ) {
+    setText(
+        "battSpanSub",
+        `OLS across ${result.spanHours.toFixed(1)} h (${result.samples} samples)`
+    );
 
-        setText(
-            "battConfTag",
-            "INSUFFICIENT DATA"
-        );
+    const confidence = result.spanHours >= 48
+        ? "HIGH CONF."
+        : result.spanHours >= 24
+            ? "MODERATE"
+            : "LOW (<24H)";
 
-        setText(
-            "battEtaVal",
-            "Not available"
-        );
+    setText("battConfTag", confidence);
 
+    if (rateMvDay < -2) {
+
+        const conservativeHours = daysBrownout * 24;
+
+        setText("battEtaVal", `~${formatRuntime(conservativeHours)}`);
         setText(
             "battEtaSub",
-            "At least 30 minutes of history required"
+            `3.35 V brownout · ~${daysNominal.toFixed(1)}d to 3.20 V nominal`
         );
 
-        setText("battWeekTag", "ESTIMATE");
+        if (daysBrownout >= 7) {
+            setText("battWeekTag", "≥ 7 DAYS LIKELY");
+        } else if (daysNominal >= 7) {
+            setText("battWeekTag", "BORDERLINE 7D");
+        } else {
+            setText("battWeekTag", "< 7 DAYS");
+        }
 
-        return;
+    } else if (rateMvDay > 5) {
+
+        setText("battEtaVal", "Charging / USB");
+        setText("battEtaSub", "Voltage trending upward");
+        setText("battWeekTag", "RISING");
+
+    } else {
+
+        setText("battEtaVal", "Flat plateau");
+        setText("battEtaSub", "Too flat for linear ETA — check SoC %");
+        setText("battWeekTag", "STABLE");
     }
-
-    if (result.slope >= 0) {
-
-        setText("battConfTag", "NO DISCHARGE");
-
-        setText("battEtaVal", "Not available");
-
-        setText(
-            "battEtaSub",
-            "Battery voltage is stable or increasing"
-        );
-
-        return;
-    }
-
-    const runtime = estimateRuntime(
-        latest.voltage,
-        result.slope
-    );
-
-    setText(
-        "battConfTag",
-        "ESTIMATED"
-    );
-
-    setText(
-        "battEtaVal",
-        formatRuntime(runtime)
-    );
-
-    setText(
-        "battEtaSub",
-        "Based on recent voltage trend; not a guaranteed battery runtime"
-    );
 }
 
 
@@ -1682,23 +1617,21 @@ function updateBatteryTelemetry(feeds) {
     if (!feeds || feeds.length === 0) return;
 
     const latest = feeds[feeds.length - 1];
-
-    const firmware =
-        parseFirmwareStatus(latest.status);
+    const firmware = parseFirmwareStatus(latest.status);
 
     if (!firmware) {
 
         setText("battVsysVal", "--");
-        setText("battCellSub", "Voltage unavailable");
-        setText("battSocTag", "WAITING");
+        setText("battCellSub", "No VSYS status telemetry");
+        setText("battSocTag", "N/A");
 
         setText("wakeVal", "--");
-        setText("wakeSub", "Firmware status unavailable");
-        setText("wakeTag", "WAITING");
+        setText("wakeSub", "No wake timing reported");
+        setText("wakeTag", "N/A");
 
         setText("ipCacheVal", "--");
-        setText("ipCacheSub", "Firmware status unavailable");
-        setText("ipCacheTag", "WAITING");
+        setText("ipCacheSub", "No IP cache telemetry");
+        setText("ipCacheTag", "N/A");
 
         setText("fwFlagVal", "Unavailable");
         setText("fwFlagSub", "No valid status payload");
@@ -1706,83 +1639,107 @@ function updateBatteryTelemetry(feeds) {
 
         setText(
             "battStatusNote",
-            "No valid firmware status found in latest ThingSpeak record."
+            "Firmware status could not be read from the latest ThingSpeak record."
         );
 
         updateBatteryHistory(feeds);
-
         return;
     }
 
     if (firmware.voltage !== null) {
 
-        const voltage =
-            calculateBatteryVoltage(firmware.voltage);
+        const rawVoltage = firmware.voltage;
+        const correctedVoltage = calculateBatteryVoltage(rawVoltage);
+        const soc = estimateBatterySOC(correctedVoltage);
 
-        const soc =
-            estimateBatterySOC(voltage);
-
-        setText(
-            "battVsysVal",
-            `${voltage.toFixed(2)} V`
-        );
-
+        // Keep VSYS raw in the main value; show corrected cell voltage below.
+        setText("battVsysVal", `${rawVoltage.toFixed(2)} V`);
         setText(
             "battCellSub",
-            `Estimated voltage: ${voltage.toFixed(2)} V`
+            `Est. cell ~${correctedVoltage.toFixed(2)} V (${batteryDiodeOffset > 0 ? "+0.25 V diode" : "direct VSYS"})`
         );
-
         setText(
             "battSocTag",
-            soc === null
-                ? "UNAVAILABLE"
-                : `EST. ${Math.round(soc)}% SOC`
+            soc === null ? "UNAVAILABLE" : `~${Math.round(soc)}% SOC`
         );
+
+    } else {
+
+        setText("battVsysVal", "--");
+        setText("battCellSub", "Voltage unavailable");
+        setText("battSocTag", "WAITING");
     }
 
-    setText(
-        "wakeVal",
-        firmware.wake === null
-            ? "--"
-            : `${firmware.wake} ms`
-    );
+    // Wake duration: latest value plus average across available observations.
+    const wakeReadings = feeds
+        .map(feed => {
+            const parsed = parseFirmwareStatus(feed.status);
+            return parsed && parsed.wake !== null ? parsed.wake : null;
+        })
+        .filter(value => value !== null);
 
-    setText(
-        "wakeSub",
-        "Latest reported wake duration"
-    );
+    if (wakeReadings.length) {
 
-    setText(
-        "wakeTag",
-        firmware.wake === null
-            ? "WAITING"
-            : "RECEIVED"
-    );
+        const latestWakeSeconds = firmware.wake !== null
+            ? firmware.wake / 1000
+            : wakeReadings[wakeReadings.length - 1] / 1000;
 
-    setText(
-        "ipCacheVal",
-        firmware.ipCached === null
-            ? "--"
-            : firmware.ipCached
-                ? "YES"
-                : "NO"
-    );
+        const averageWakeSeconds =
+            wakeReadings.reduce((sum, value) => sum + value, 0) /
+            wakeReadings.length / 1000;
 
-    setText(
-        "ipCacheSub",
-        firmware.ipCached === true
-            ? "Cached IP was used"
-            : firmware.ipCached === false
-                ? "Cached IP was not used"
-                : "No cache information"
-    );
+        setText("wakeVal", `${latestWakeSeconds.toFixed(2)} s`);
+        setText(
+            "wakeSub",
+            `Avg ${averageWakeSeconds.toFixed(2)} s (${wakeReadings.length} wakes)`
+        );
+        setText(
+            "wakeTag",
+            averageWakeSeconds <= 8
+                ? "FAST"
+                : averageWakeSeconds <= 12
+                    ? "NORMAL"
+                    : "SLOW"
+        );
 
-    setText(
-        "ipCacheTag",
-        firmware.ipCached === null
-            ? "WAITING"
-            : "LATEST RECORD"
-    );
+    } else {
+
+        setText("wakeVal", "--");
+        setText("wakeSub", "No wake timing reported");
+        setText("wakeTag", "N/A");
+    }
+
+    // Static IP cache hit rate across available firmware records.
+    const cacheReadings = feeds
+        .map(feed => {
+            const parsed = parseFirmwareStatus(feed.status);
+            return parsed && parsed.ipCached !== null
+                ? parsed.ipCached
+                : null;
+        })
+        .filter(value => value !== null);
+
+    if (cacheReadings.length) {
+
+        const hits = cacheReadings.filter(Boolean).length;
+        const percentage = Math.round((hits / cacheReadings.length) * 100);
+
+        setText("ipCacheVal", `${percentage}%`);
+        setText(
+            "ipCacheSub",
+            `${hits}/${cacheReadings.length} wakes used static IP`
+        );
+        setText(
+            "ipCacheTag",
+            percentage >= 80 ? "HEALTHY" : "DHCP CHURN"
+        );
+
+    } else {
+
+        setText("ipCacheVal", "--");
+        setText("ipCacheSub", "No IP cache telemetry");
+        setText("ipCacheTag", "N/A");
+    }
 
     setText(
         "fwFlagVal",
@@ -1790,17 +1747,15 @@ function updateBatteryTelemetry(feeds) {
             ? "Available"
             : `Network ${firmware.networkIndex}`
     );
-
     setText(
         "fwFlagSub",
         `Samples: ${firmware.sampleCount ?? "--"}`
     );
-
     setText("fwFlagTag", "RECEIVED");
 
     setText(
         "battStatusNote",
-        "Battery voltage, SOC and runtime are estimates. Diode correction is selectable."
+        "VSYS is shown raw; estimated cell voltage and SOC use the selected diode correction. Runtime is an estimate."
     );
 
     updateBatteryHistory(feeds);
@@ -2591,7 +2546,6 @@ if (document.readyState === "loading") {
     initializeDashboard();
 
 }
-
 
 /* =========================================================
    36. END OF SENSORA DASHBOARD
