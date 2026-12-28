@@ -268,15 +268,9 @@ function updateStationLiveTimer() {
     const now = Date.now();
     const elapsed = Math.max(0, (now - latestMs) / 1000);
     const expected = stationHealth?.expectedIntervalSec || EXPECTED_UPLOAD_SECONDS;
-const remaining = expected - elapsed;
-
-const remainingWhole = Math.max(0, Math.ceil(remaining));
-
-const countdown =
-    `${String(Math.floor(remainingWhole / 60)).padStart(2, "0")}:${String(remainingWhole % 60).padStart(2, "0")}`;
-
-const nextText = remaining > 0
-    ? `Online · in ${countdown}`
+    const remaining = expected - elapsed;
+    const nextText = remaining > 0
+        ? `Online · in 00:${String(Math.ceil(remaining)).padStart(2, "0")}`
         : elapsed <= expected + 90
             ? `Upload due (+${Math.round(elapsed - expected)}s)`
             : elapsed <= expected * 2 + 120
@@ -2027,6 +2021,101 @@ function setupThemeToggle() {
 }
 
 
+
+
+/* =========================================================
+   33A. SENSOR ANALYTICS CHARTS
+   ========================================================= */
+
+let windmonTrendCharts = {
+    temperatureHumidity: null,
+    pressure: null
+};
+
+function updateSensorTrendCharts(feeds) {
+    if (!Array.isArray(feeds) || feeds.length === 0) return;
+
+    const tempCanvas = el("temperatureHumidityChart");
+    const pressureCanvas = el("pressureTrendChart");
+    if (!tempCanvas || !pressureCanvas) {
+        console.warn("Sensor Analytics canvases were not found in index.html.");
+        return;
+    }
+
+    if (typeof window.Chart === "undefined") {
+        console.error("Chart.js is unavailable. Check the Chart.js CDN connection.");
+        return;
+    }
+
+    const rows = feeds.filter(feed => feed && feed.created_at);
+    const labels = rows.map(feed => {
+        const date = new Date(feed.created_at);
+        return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("en-MY", {
+            day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
+        });
+    });
+    const values = field => rows.map(feed => numberValue(feed[field]));
+
+    const commonOptions = {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+            legend: { display: true, position: "top", labels: { usePointStyle: true, boxWidth: 8 } },
+            tooltip: { enabled: true }
+        },
+        elements: { line: { tension: 0.3, borderWidth: 2 }, point: { radius: 2, hoverRadius: 5 } },
+        scales: {
+            x: { grid: { display: false }, ticks: { maxTicksLimit: 7, maxRotation: 0 } },
+            y: { beginAtZero: false, grid: { color: "rgba(120,140,160,0.14)" } }
+        }
+    };
+
+    if (windmonTrendCharts.temperatureHumidity) {
+        windmonTrendCharts.temperatureHumidity.destroy();
+    }
+    windmonTrendCharts.temperatureHumidity = new Chart(tempCanvas.getContext("2d"), {
+        type: "line",
+        data: {
+            labels,
+            datasets: [
+                { label: "Temperature (°C)", data: values("field1"), borderColor: "#e59a32", backgroundColor: "rgba(229,154,50,0.10)", yAxisID: "y", spanGaps: true },
+                { label: "Humidity (%)", data: values("field2"), borderColor: "#3298c8", backgroundColor: "rgba(50,152,200,0.10)", yAxisID: "y1", spanGaps: true }
+            ]
+        },
+        options: {
+            ...commonOptions,
+            scales: {
+                ...commonOptions.scales,
+                y: { ...commonOptions.scales.y, position: "left", title: { display: true, text: "Temperature (°C)" } },
+                y1: { position: "right", min: 0, max: 100, grid: { drawOnChartArea: false }, title: { display: true, text: "Humidity (%)" } }
+            }
+        }
+    });
+
+    if (windmonTrendCharts.pressure) {
+        windmonTrendCharts.pressure.destroy();
+    }
+    windmonTrendCharts.pressure = new Chart(pressureCanvas.getContext("2d"), {
+        type: "line",
+        data: {
+            labels,
+            datasets: [
+                { label: "Pressure (hPa)", data: values("field3"), borderColor: "#5578b8", backgroundColor: "rgba(85,120,184,0.12)", fill: true, spanGaps: true }
+            ]
+        },
+        options: {
+            ...commonOptions,
+            plugins: { ...commonOptions.plugins, legend: { display: false } },
+            scales: {
+                ...commonOptions.scales,
+                y: { ...commonOptions.scales.y, title: { display: true, text: "Pressure (hPa)" } }
+            }
+        }
+    });
+}
+
+
 /* =========================================================
    34. UPDATE ALL DASHBOARD COMPONENTS
    ========================================================= */
@@ -2053,6 +2142,7 @@ function updateDashboardDisplay(feeds) {
 
     // Min, average, max and charts
     updateSensorStatistics(feeds);
+    updateSensorTrendCharts(feeds);
 
     // Connection and timestamps
     updateDeviceStatus(latest);
