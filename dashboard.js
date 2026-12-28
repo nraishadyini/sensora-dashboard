@@ -1,6 +1,12 @@
 "use strict";
 
 /* =========================================================
+   WINDMON - UMT WIND OBSERVATORY
+   1-minute sampling / 10-minute average upload dashboard
+   ========================================================= */
+
+
+/* =========================================================
    1. CONFIGURATION
    ========================================================= */
 
@@ -8,7 +14,7 @@ const CHANNEL_ID = "3621323";
 const READ_API_KEY = "";
 
 const REFRESH_INTERVAL = 10000;
-const RECORD_LIMIT = 100;
+const RECORD_LIMIT = 60;
 const REQUEST_TIMEOUT = 15000;
 
 const SAMPLING_INTERVAL_MINUTES = 1;
@@ -38,6 +44,14 @@ let batteryDiodeOffset = 0.25;
 
 let refreshTimer = null;
 let isRefreshing = false;
+
+// Station health is calculated from the same long ThingSpeak history
+// used by the reference dashboard (up to 2100 uploads).
+let stationHealth = null;
+let stationHealthFetchedAt = 0;
+const STATION_HEALTH_TTL = 60000;
+const EXPECTED_UPLOAD_SECONDS = 600;
+const MAX_UPLOAD_GAP_SECONDS = EXPECTED_UPLOAD_SECONDS * 3 + 90;
 
 
 /* =========================================================
@@ -156,6 +170,132 @@ function formatDuration(milliseconds) {
     return `${minutes}m`;
 }
 
+
+/* =========================================================
+   3A. STATION HEALTH (MATCH REFERENCE DASHBOARD)
+   ========================================================= */
+
+function computeStationHealth(rawFeeds) {
+    const timestamps = (Array.isArray(rawFeeds) ? rawFeeds : [])
+        .map(feed => feed?.created_at ? Date.parse(feed.created_at) : NaN)
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
+
+    if (!timestamps.length) {
+        return {
+            expectedIntervalSec: EXPECTED_UPLOAD_SECONDS,
+            measuredIntervalSec: null,
+            streakStartMs: null,
+            lastUploadMs: null,
+            streakCount: 0,
+            deliveryPct: null
+        };
+    }
+
+    let streakIndex = timestamps.length - 1;
+    const gaps = [];
+    for (let i = timestamps.length - 1; i > 0; i--) {
+        const gapSec = (timestamps[i] - timestamps[i - 1]) / 1000;
+        if (gapSec >= 0 && gapSec <= MAX_UPLOAD_GAP_SECONDS) {
+            streakIndex = i - 1;
+            if (gapSec >= 15) gaps.push(gapSec);
+        } else {
+            break;
+        }
+    }
+
+    let measuredIntervalSec = null;
+    if (gaps.length) {
+        const recent = gaps.slice(0, 12).sort((a, b) => a - b);
+        measuredIntervalSec = Math.round(recent[Math.floor(recent.length / 2)]);
+    }
+
+    const startMs = timestamps[streakIndex];
+    const lastMs = timestamps[timestamps.length - 1];
+    const streakCount = timestamps.length - streakIndex;
+    const spanSec = Math.max(0, (lastMs - startMs) / 1000);
+    const expectedCount = Math.max(1, Math.round(spanSec / EXPECTED_UPLOAD_SECONDS) + 1);
+
+    return {
+        expectedIntervalSec: EXPECTED_UPLOAD_SECONDS,
+        measuredIntervalSec,
+        streakStartMs: startMs,
+        lastUploadMs: lastMs,
+        streakCount,
+        deliveryPct: Math.min(100, Math.round((streakCount / expectedCount) * 100))
+    };
+}
+
+async function refreshStationHealth(recentFeeds) {
+    const now = Date.now();
+    if (stationHealth && now - stationHealthFetchedAt < STATION_HEALTH_TTL) {
+        return;
+    }
+
+    try {
+        const url = `https://api.thingspeak.com/channels/${CHANNEL_ID}/feeds.json?results=2100&status=true` +
+            (READ_API_KEY.trim() ? `&api_key=${encodeURIComponent(READ_API_KEY)}` : "");
+        const response = await fetch(url, { cache: "no-store" });
+        if (!response.ok) throw new Error(`ThingSpeak HTTP ${response.status}`);
+        const data = await response.json();
+        stationHealth = computeStationHealth(data.feeds);
+        stationHealthFetchedAt = Date.now();
+    } catch (error) {
+        console.warn("Unable to refresh long-term station health; using recent records.", error);
+        if (!stationHealth) stationHealth = computeStationHealth(recentFeeds);
+        stationHealthFetchedAt = now;
+    }
+}
+
+function formatDurationSeconds(totalSeconds) {
+    const seconds = Math.max(0, Math.floor(totalSeconds));
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    const pad = n => String(n).padStart(2, "0");
+    if (days) return `${days}d ${hours}h ${pad(minutes)}m`;
+    if (hours) return `${hours}h ${pad(minutes)}m ${pad(secs)}s`;
+    return `${minutes}m ${pad(secs)}s`;
+}
+
+function updateStationLiveTimer() {
+    if (!latestFeeds.length) return;
+    const latest = latestFeeds[latestFeeds.length - 1];
+    const latestMs = new Date(latest.created_at).getTime();
+    if (!Number.isFinite(latestMs)) return;
+
+    const now = Date.now();
+    const elapsed = Math.max(0, (now - latestMs) / 1000);
+    const expected = stationHealth?.expectedIntervalSec || EXPECTED_UPLOAD_SECONDS;
+    const remaining = expected - elapsed;
+    const remainingWhole = Math.max(0, Math.ceil(remaining));
+    const countdown = `${String(Math.floor(remainingWhole / 60)).padStart(2, "0")}:${String(remainingWhole % 60).padStart(2, "0")}`;
+    const nextText = remaining > 0
+        ? `Online · in ${countdown}`
+        : elapsed <= expected + 90
+            ? `Upload due (+${Math.round(elapsed - expected)}s)`
+            : elapsed <= expected * 2 + 120
+                ? `Delayed (+${formatDurationSeconds(elapsed - expected)})`
+                : `Offline (${formatDurationSeconds(elapsed)} ago)`;
+    setText("nextUpload", nextText);
+
+    const progress = el("uploadProgress");
+    if (progress) progress.style.width = `${Math.min(100, elapsed / expected * 100)}%`;
+
+    const health = stationHealth || {};
+    const streakStart = health.streakStartMs || latestMs;
+    const offline = elapsed > expected * 3 + 90;
+    const uptimeSeconds = offline
+        ? Math.max(0, (latestMs - streakStart) / 1000)
+        : Math.max(0, (now - streakStart) / 1000);
+    setText("stationUptime", offline ? `Stopped (${formatDurationSeconds(uptimeSeconds)})` : formatDurationSeconds(uptimeSeconds));
+
+    const uploads = health.streakCount || 1;
+    const delivery = health.deliveryPct == null ? "" : `${health.deliveryPct}% delivery`;
+    const avg = health.measuredIntervalSec ? ` · ~${formatDurationSeconds(health.measuredIntervalSec)} avg` : "";
+    setText("uptimeDetails", `${uploads} uploads${delivery ? ` · ${delivery}` : ""}${avg}`);
+}
 
 /* =========================================================
    4. FETCH THINGSPEAK DATA
@@ -311,7 +451,7 @@ function updateWindDisplay(direction) {
         `${direction.angle}°`
     );
 
-    setText(
+        setText(
         "compassLabel",
         direction.label.toUpperCase()
     );
@@ -630,7 +770,6 @@ function updateChangeBadge(id, current, previous, unit) {
     }
 }
 
-
 /* =========================================================
    13. ENVIRONMENTAL SENSOR DISPLAY
    ========================================================= */
@@ -877,20 +1016,6 @@ function updateDeviceStatus(latest) {
     setText("deviceStatus", status);
     setText("stationStatus", status);
 
-    setText(
-        "sidebarStatusText",
-        status === "ONLINE" ? "Station online" :
-        status === "DELAYED" ? "Update delayed" :
-        "Station offline"
-    );
-
-    const sidebarIndicator = el("sidebarStatusIndicator");
-
-    if (sidebarIndicator) {
-        sidebarIndicator.style.background = color;
-        sidebarIndicator.style.boxShadow = `0 0 12px ${color}`;
-    }
-
     const indicator = el("statusIndicator");
 
     if (indicator) {
@@ -947,103 +1072,40 @@ function updateTimestamp(latest) {
    ========================================================= */
 
 function updateWiFi(feeds) {
-
     const latest = feeds[feeds.length - 1];
-
     const rssi = numberValue(latest.field8);
-
     if (rssi === null) {
-
         setText("wifiRSSI", "-- dBm");
-        setText("wifiQuality", "--");
-
+        setText("wifiQuality", "Not reported");
+        setText("wifiEntryDetails", "Wi-Fi RSSI unavailable");
         return;
     }
 
     let quality = "Weak";
+    if (rssi >= -60) quality = "Strong";
+    else if (rssi >= -72) quality = "Good";
+    else if (rssi >= -82) quality = "Fair";
 
-    if (rssi >= -55) {
-        quality = "Strong";
-    } else if (rssi >= -67) {
-        quality = "Good";
-    } else if (rssi >= -75) {
-        quality = "Fair";
-    }
-
-    setText(
-        "wifiRSSI",
-        `${rssi.toFixed(0)} dBm`
-    );
-
-    setText(
-        "wifiQuality",
-        quality
-    );
+    setText("wifiRSSI", `${rssi.toFixed(0)} dBm (${quality})`);
+    setText("wifiQuality", quality);
+    setText("wifiEntryDetails", `Entry #${latest.entry_id ?? "--"} · ${feeds.length} pts loaded`);
 }
-
-
 /* =========================================================
    19. NEXT 10-MINUTE UPLOAD
    ========================================================= */
 
 function updateUploadStatus(feeds) {
-
-    if (!feeds || feeds.length === 0) return;
-
+    if (!feeds || !feeds.length) return;
     const latest = feeds[feeds.length - 1];
-
-    const latestTime =
-        new Date(latest.created_at).getTime();
-
-    if (!Number.isFinite(latestTime)) return;
-
-    const elapsedMinutes = Math.max(
-        0,
-        (Date.now() - latestTime) / 60000
-    );
-
-    const remainingMinutes = Math.max(
-        0,
-        UPLOAD_INTERVAL_MINUTES - elapsedMinutes
-    );
-
-    const progress = Math.min(
-        100,
-        (elapsedMinutes / UPLOAD_INTERVAL_MINUTES) * 100
-    );
-
-    let status;
-
-    if (elapsedMinutes > UPLOAD_INTERVAL_MINUTES * 1.5) {
-
-        const delay = Math.floor(
-            elapsedMinutes - UPLOAD_INTERVAL_MINUTES
-        );
-
-        status = `Delayed (+${delay}m)`;
-
-    } else if (remainingMinutes <= 1) {
-
-        status = "Upload expected soon";
-
-    } else {
-
-        status =
-            `Next upload in ${Math.ceil(remainingMinutes)} min`;
-    }
-
-    setText("nextUpload", status);
-
-    setText(
-        "uploadLast",
-        `Last average uploaded: ${getLocalTime(latest.created_at)}`
-    );
-
-    const progressElement = el("uploadProgress");
-
-    if (progressElement) {
-        progressElement.style.width = `${progress}%`;
-    }
+    const stamp = new Date(latest.created_at);
+    const elapsedSec = Math.max(0, Math.round((Date.now() - stamp.getTime()) / 1000));
+    const ageText = elapsedSec < 60
+        ? `${elapsedSec}s ago`
+        : elapsedSec < 3600
+            ? `${Math.floor(elapsedSec / 60)}m ago`
+            : `${Math.floor(elapsedSec / 3600)}h ${Math.floor((elapsedSec % 3600) / 60)}m ago`;
+    setText("uploadLast", `Last: ${stamp.toLocaleTimeString("en-MY", { hour: "2-digit", minute: "2-digit" })} (${ageText})`);
+    updateStationLiveTimer();
 }
 
 
@@ -1052,35 +1114,8 @@ function updateUploadStatus(feeds) {
    ========================================================= */
 
 function updateStationUptime(feeds) {
-
-    if (!feeds || feeds.length === 0) return;
-
-    const firstTime =
-        new Date(feeds[0].created_at).getTime();
-
-    const lastTime =
-        new Date(feeds[feeds.length - 1].created_at).getTime();
-
-    if (
-        !Number.isFinite(firstTime) ||
-        !Number.isFinite(lastTime) ||
-        lastTime < firstTime
-    ) {
-        return;
-    }
-
-    const observedDuration =
-        lastTime - firstTime;
-
-    setText(
-        "stationUptime",
-        formatDuration(observedDuration)
-    );
-
-    setText(
-        "uptimeDetails",
-        `${feeds.length} average records · 10-minute reporting span`
-    );
+    if (!feeds || !feeds.length) return;
+    updateStationLiveTimer();
 }
 
 
@@ -1097,7 +1132,7 @@ function setupQNH() {
     try {
 
         const saved =
-            localStorage.getItem("sensora-qnh");
+            localStorage.getItem("windmon-qnh");
 
         if (saved && validNumber(saved)) {
             input.value = saved;
@@ -1111,10 +1146,9 @@ function setupQNH() {
 
         try {
             localStorage.setItem(
-                "sensora-qnh",
+                "windmon-qnh",
                 input.value
             );
-
         } catch (error) {
             console.warn("Unable to save QNH reference.", error);
         }
@@ -1208,21 +1242,17 @@ function updateDiagnostics(feeds) {
         `${windPercentage.toFixed(0)}%`
     );
 
-    // Calculate Network Index directly from the latest Wi-Fi RSSI.
-    // RSSI range used for this dashboard: -100 dBm (0) to -50 dBm (100).
-    // Example: -63 dBm = 74.
     const latest = feeds[feeds.length - 1];
-    const rssi = numberValue(latest.field8);
 
-    if (rssi === null) {
-        setText("networkIndex", "--");
-    } else {
-        const networkIndex = Math.round(
-            Math.max(0, Math.min(100, ((rssi + 100) / 50) * 100))
-        );
+    const firmware =
+        parseFirmwareStatus(latest.status);
 
-        setText("networkIndex", `Network ${networkIndex}`);
-    }
+    setText(
+        "networkIndex",
+        firmware && firmware.networkIndex !== null
+            ? `Network ${firmware.networkIndex}`
+            : "--"
+    );
 }
 
 
@@ -1255,7 +1285,7 @@ function updateRecordCount(feeds) {
 
     setText(
         "entryCount",
-        `Entry #${latest.entry_id ?? "--"} · ≈${expectedSampleSlots} sample slots`
+        `Entry #${latest.entry_id ?? "--"} · ${averageRecords} pts loaded`
     );
 
     setText(
@@ -1387,29 +1417,40 @@ function estimateBatterySOC(voltage) {
     }
 
     const curve = [
-        [3.20, 0], [3.35, 3], [3.45, 7], [3.55, 14],
-        [3.65, 25], [3.72, 38], [3.78, 50], [3.84, 62],
-        [3.90, 72], [3.98, 82], [4.06, 90], [4.13, 96],
+        [3.20, 0],
+        [3.40, 5],
+        [3.50, 10],
+        [3.60, 20],
+        [3.70, 35],
+        [3.75, 50],
+        [3.80, 65],
+        [3.90, 80],
+        [4.00, 90],
+        [4.10, 95],
         [4.20, 100]
     ];
 
     if (voltage <= curve[0][0]) return 0;
-    if (voltage >= curve[curve.length - 1][0]) return 100;
 
-    for (let i = 1; i < curve.length; i++) {
+    if (voltage >= curve[curve.length - 1][0]) {
+        return 100;
+    }
 
-        if (voltage <= curve[i][0]) {
+    for (let i = 0; i < curve.length - 1; i++) {
 
-            const [v0, s0] = curve[i - 1];
-            const [v1, s1] = curve[i];
+        const [v1, p1] = curve[i];
+        const [v2, p2] = curve[i + 1];
 
-            return Math.round(
-                s0 + ((voltage - v0) / (v1 - v0)) * (s1 - s0)
-            );
+        if (voltage >= v1 && voltage <= v2) {
+
+            const ratio =
+                (voltage - v1) / (v2 - v1);
+
+            return p1 + ratio * (p2 - p1);
         }
     }
 
-    return 100;
+    return null;
 }
 
 
@@ -1419,14 +1460,17 @@ function estimateBatterySOC(voltage) {
 
 function calculateDischargeRate(history) {
 
-    if (!Array.isArray(history) || history.length < 4) {
+    if (
+        !Array.isArray(history) ||
+        history.length < 3
+    ) {
         return null;
     }
 
     const startTime = history[0].time;
 
     const x = history.map(item =>
-        (item.time - startTime) / 86400000
+        (item.time - startTime) / 3600000
     );
 
     const y = history.map(item => item.voltage);
@@ -1441,17 +1485,23 @@ function calculateDischargeRate(history) {
     let denominator = 0;
 
     for (let i = 0; i < x.length; i++) {
-        numerator += (x[i] - meanX) * (y[i] - meanY);
-        denominator += Math.pow(x[i] - meanX, 2);
+
+        numerator +=
+            (x[i] - meanX) * (y[i] - meanY);
+
+        denominator +=
+            Math.pow(x[i] - meanX, 2);
     }
 
     if (denominator === 0) return null;
 
     return {
+
         slope: numerator / denominator,
+
         samples: history.length,
-        spanDays: Math.max(...x),
-        spanHours: Math.max(...x) * 24
+
+        spanHours: Math.max(...x)
     };
 }
 
@@ -1465,16 +1515,25 @@ function estimateRuntime(voltage, dischargeRate) {
         return null;
     }
 
-    // dischargeRate is volts per day; project to the 3.20V nominal cutoff.
-    return Math.max(0, (voltage - 3.20) / Math.abs(dischargeRate) * 24);
+    return Math.max(
+        0,
+        (voltage - 3.20) / Math.abs(dischargeRate)
+    );
 }
 
 function formatRuntime(hours) {
 
-    if (!Number.isFinite(hours)) return "--";
+    if (!Number.isFinite(hours)) {
+        return "--";
+    }
 
-    if (hours < 1) return `${Math.round(hours * 60)} min`;
-    if (hours < 48) return `${hours.toFixed(1)} hours`;
+    if (hours < 1) {
+        return `${Math.round(hours * 60)} min`;
+    }
+
+    if (hours < 48) {
+        return `${hours.toFixed(1)} hours`;
+    }
 
     return `${(hours / 24).toFixed(1)} days`;
 }
@@ -1490,31 +1549,35 @@ function updateBatteryHistory(feeds) {
 
     feeds.forEach(feed => {
 
-        const firmware = parseFirmwareStatus(feed.status);
+        const firmware =
+            parseFirmwareStatus(feed.status);
 
         if (
             firmware &&
             firmware.voltage !== null &&
-            firmware.voltage > 0 &&
-            firmware.voltage < 4.4 &&
             feed.created_at
         ) {
 
-            const timestamp = new Date(feed.created_at).getTime();
+            const timestamp =
+                new Date(feed.created_at).getTime();
 
             if (Number.isFinite(timestamp)) {
+
                 batteryVoltageHistory.push({
+
                     time: timestamp,
-                    voltage: calculateBatteryVoltage(firmware.voltage)
+
+                    voltage: calculateBatteryVoltage(
+                        firmware.voltage
+                    )
                 });
             }
         }
     });
 
-    batteryVoltageHistory.sort((a, b) => a.time - b.time);
-
-    // Friend's dashboard defaults to the latest 60 observations.
-    batteryVoltageHistory = batteryVoltageHistory.slice(-60);
+    batteryVoltageHistory.sort(
+        (a, b) => a.time - b.time
+    );
 
     updateBatteryDischarge();
 }
@@ -1526,87 +1589,111 @@ function updateBatteryHistory(feeds) {
 
 function updateBatteryDischarge() {
 
-    const result = calculateDischargeRate(batteryVoltageHistory);
-    const latest = batteryVoltageHistory[batteryVoltageHistory.length - 1];
+    const result =
+        calculateDischargeRate(batteryVoltageHistory);
 
-    if (!result || !latest || result.samples < 4 || result.spanHours < 1) {
+    const latest = batteryVoltageHistory[
+        batteryVoltageHistory.length - 1
+    ];
+
+    if (!result || !latest) {
 
         setText("battRateVal", "--");
+
         setText(
             "battSpanSub",
-            result
-                ? `Need ≥1 h battery span (${result.spanHours.toFixed(1)} h)`
-                : "Need at least 4 valid battery readings"
+            "Waiting for more voltage readings"
         );
-        setText("battConfTag", "SHORT SPAN");
+
+        setText(
+            "battConfTag",
+            "INSUFFICIENT DATA"
+        );
+
         setText("battEtaVal", "--");
+
         setText(
             "battEtaSub",
-            "Requires at least 4 readings across 1 hour"
+            "More voltage history required"
         );
-        setText("battWeekTag", "PENDING");
+
         return;
     }
 
-    const rateMvDay = result.slope * 1000;
-    const cellVoltage = latest.voltage;
-    const daysBrownout = rateMvDay < -2
-        ? Math.max(0, (cellVoltage - 3.35) / (-result.slope))
-        : null;
-    const daysNominal = rateMvDay < -2
-        ? Math.max(0, (cellVoltage - 3.20) / (-result.slope))
-        : null;
-
-    setText(
-        "battRateVal",
-        `${rateMvDay >= 0 ? "+" : ""}${rateMvDay.toFixed(0)} mV/day`
-    );
+    const durationMinutes =
+        result.spanHours * 60;
 
     setText(
         "battSpanSub",
-        `OLS across ${result.spanHours.toFixed(1)} h (${result.samples} samples)`
+        `${result.samples} samples · ${durationMinutes.toFixed(0)} minutes`
     );
 
-    const confidence = result.spanHours >= 48
-        ? "HIGH CONF."
-        : result.spanHours >= 24
-            ? "MODERATE"
-            : "LOW (<24H)";
+    setText(
+        "battRateVal",
+        result.slope < 0
+            ? `${Math.abs(result.slope).toFixed(4)} V/hour`
+            : "No discharge detected"
+    );
 
-    setText("battConfTag", confidence);
+    if (
+        result.samples < 3 ||
+        durationMinutes < 30
+    ) {
 
-    if (rateMvDay < -2) {
-
-        const conservativeHours = daysBrownout * 24;
-
-        setText("battEtaVal", `~${formatRuntime(conservativeHours)}`);
         setText(
-            "battEtaSub",
-            `3.35 V brownout · ~${daysNominal.toFixed(1)}d to 3.20 V nominal`
+            "battConfTag",
+            "INSUFFICIENT DATA"
         );
 
-        if (daysBrownout >= 7) {
-            setText("battWeekTag", "≥ 7 DAYS LIKELY");
-        } else if (daysNominal >= 7) {
-            setText("battWeekTag", "BORDERLINE 7D");
-        } else {
-            setText("battWeekTag", "< 7 DAYS");
-        }
+        setText(
+            "battEtaVal",
+            "Not available"
+        );
 
-    } else if (rateMvDay > 5) {
+        setText(
+            "battEtaSub",
+            "At least 30 minutes of history required"
+        );
 
-        setText("battEtaVal", "Charging / USB");
-        setText("battEtaSub", "Voltage trending upward");
-        setText("battWeekTag", "RISING");
+        setText("battWeekTag", "ESTIMATE");
 
-    } else {
-
-        setText("battEtaVal", "Flat plateau");
-        setText("battEtaSub", "Too flat for linear ETA — check SoC %");
-        setText("battWeekTag", "STABLE");
+        return;
     }
-}
 
+    if (result.slope >= 0) {
+
+        setText("battConfTag", "NO DISCHARGE");
+
+        setText("battEtaVal", "Not available");
+
+        setText(
+            "battEtaSub",
+            "Battery voltage is stable or increasing"
+        );
+
+        return;
+    }
+
+    const runtime = estimateRuntime(
+        latest.voltage,
+        result.slope
+    );
+
+    setText(
+        "battConfTag",
+        "ESTIMATED"
+    );
+
+    setText(
+        "battEtaVal",
+        formatRuntime(runtime)
+    );
+
+    setText(
+        "battEtaSub",
+        "Based on recent voltage trend; not a guaranteed battery runtime"
+    );
+}
 
 /* =========================================================
    30. BATTERY TELEMETRY DISPLAY
@@ -1617,21 +1704,23 @@ function updateBatteryTelemetry(feeds) {
     if (!feeds || feeds.length === 0) return;
 
     const latest = feeds[feeds.length - 1];
-    const firmware = parseFirmwareStatus(latest.status);
+
+    const firmware =
+        parseFirmwareStatus(latest.status);
 
     if (!firmware) {
 
         setText("battVsysVal", "--");
-        setText("battCellSub", "No VSYS status telemetry");
-        setText("battSocTag", "N/A");
+        setText("battCellSub", "Voltage unavailable");
+        setText("battSocTag", "WAITING");
 
         setText("wakeVal", "--");
-        setText("wakeSub", "No wake timing reported");
-        setText("wakeTag", "N/A");
+        setText("wakeSub", "Firmware status unavailable");
+        setText("wakeTag", "WAITING");
 
         setText("ipCacheVal", "--");
-        setText("ipCacheSub", "No IP cache telemetry");
-        setText("ipCacheTag", "N/A");
+        setText("ipCacheSub", "Firmware status unavailable");
+        setText("ipCacheTag", "WAITING");
 
         setText("fwFlagVal", "Unavailable");
         setText("fwFlagSub", "No valid status payload");
@@ -1639,107 +1728,83 @@ function updateBatteryTelemetry(feeds) {
 
         setText(
             "battStatusNote",
-            "Firmware status could not be read from the latest ThingSpeak record."
+            "No valid firmware status found in latest ThingSpeak record."
         );
 
         updateBatteryHistory(feeds);
+
         return;
     }
 
     if (firmware.voltage !== null) {
 
-        const rawVoltage = firmware.voltage;
-        const correctedVoltage = calculateBatteryVoltage(rawVoltage);
-        const soc = estimateBatterySOC(correctedVoltage);
+        const voltage =
+            calculateBatteryVoltage(firmware.voltage);
 
-        // Keep VSYS raw in the main value; show corrected cell voltage below.
-        setText("battVsysVal", `${rawVoltage.toFixed(2)} V`);
+        const soc =
+            estimateBatterySOC(voltage);
+
+        setText(
+            "battVsysVal",
+            `${voltage.toFixed(2)} V`
+        );
+
         setText(
             "battCellSub",
-            `Est. cell ~${correctedVoltage.toFixed(2)} V (${batteryDiodeOffset > 0 ? "+0.25 V diode" : "direct VSYS"})`
+            `Estimated voltage: ${voltage.toFixed(2)} V`
         );
+
         setText(
             "battSocTag",
-            soc === null ? "UNAVAILABLE" : `~${Math.round(soc)}% SOC`
+            soc === null
+                ? "UNAVAILABLE"
+                : `EST. ${Math.round(soc)}% SOC`
         );
-
-    } else {
-
-        setText("battVsysVal", "--");
-        setText("battCellSub", "Voltage unavailable");
-        setText("battSocTag", "WAITING");
     }
 
-    // Wake duration: latest value plus average across available observations.
-    const wakeReadings = feeds
-        .map(feed => {
-            const parsed = parseFirmwareStatus(feed.status);
-            return parsed && parsed.wake !== null ? parsed.wake : null;
-        })
-        .filter(value => value !== null);
+    setText(
+        "wakeVal",
+        firmware.wake === null
+            ? "--"
+            : `${firmware.wake} ms`
+    );
 
-    if (wakeReadings.length) {
+    setText(
+        "wakeSub",
+        "Latest reported wake duration"
+    );
 
-        const latestWakeSeconds = firmware.wake !== null
-            ? firmware.wake / 1000
-            : wakeReadings[wakeReadings.length - 1] / 1000;
+    setText(
+        "wakeTag",
+        firmware.wake === null
+            ? "WAITING"
+            : "RECEIVED"
+    );
 
-        const averageWakeSeconds =
-            wakeReadings.reduce((sum, value) => sum + value, 0) /
-            wakeReadings.length / 1000;
+    setText(
+        "ipCacheVal",
+        firmware.ipCached === null
+            ? "--"
+            : firmware.ipCached
+                ? "YES"
+                : "NO"
+    );
 
-        setText("wakeVal", `${latestWakeSeconds.toFixed(2)} s`);
-        setText(
-            "wakeSub",
-            `Avg ${averageWakeSeconds.toFixed(2)} s (${wakeReadings.length} wakes)`
-        );
-        setText(
-            "wakeTag",
-            averageWakeSeconds <= 8
-                ? "FAST"
-                : averageWakeSeconds <= 12
-                    ? "NORMAL"
-                    : "SLOW"
-        );
+    setText(
+        "ipCacheSub",
+        firmware.ipCached === true
+            ? "Cached IP was used"
+            : firmware.ipCached === false
+                ? "Cached IP was not used"
+                : "No cache information"
+    );
 
-    } else {
-
-        setText("wakeVal", "--");
-        setText("wakeSub", "No wake timing reported");
-        setText("wakeTag", "N/A");
-    }
-
-    // Static IP cache hit rate across available firmware records.
-    const cacheReadings = feeds
-        .map(feed => {
-            const parsed = parseFirmwareStatus(feed.status);
-            return parsed && parsed.ipCached !== null
-                ? parsed.ipCached
-                : null;
-        })
-        .filter(value => value !== null);
-
-    if (cacheReadings.length) {
-
-        const hits = cacheReadings.filter(Boolean).length;
-        const percentage = Math.round((hits / cacheReadings.length) * 100);
-
-        setText("ipCacheVal", `${percentage}%`);
-        setText(
-            "ipCacheSub",
-            `${hits}/${cacheReadings.length} wakes used static IP`
-        );
-        setText(
-            "ipCacheTag",
-            percentage >= 80 ? "HEALTHY" : "DHCP CHURN"
-        );
-
-    } else {
-
-        setText("ipCacheVal", "--");
-        setText("ipCacheSub", "No IP cache telemetry");
-        setText("ipCacheTag", "N/A");
-    }
+    setText(
+        "ipCacheTag",
+        firmware.ipCached === null
+            ? "WAITING"
+            : "LATEST RECORD"
+    );
 
     setText(
         "fwFlagVal",
@@ -1747,15 +1812,17 @@ function updateBatteryTelemetry(feeds) {
             ? "Available"
             : `Network ${firmware.networkIndex}`
     );
+
     setText(
         "fwFlagSub",
         `Samples: ${firmware.sampleCount ?? "--"}`
     );
+
     setText("fwFlagTag", "RECEIVED");
 
     setText(
         "battStatusNote",
-        "VSYS is shown raw; estimated cell voltage and SOC use the selected diode correction. Runtime is an estimate."
+        "Battery voltage, SOC and runtime are estimates. Diode correction is selectable."
     );
 
     updateBatteryHistory(feeds);
@@ -1862,7 +1929,7 @@ function exportDashboardCSV() {
     const link = document.createElement("a");
 
     link.href = url;
-    link.download = "SENSORA_10_Minute_Average_Data.csv";
+    link.download = "WINDMON_10_Minute_Average_Data.csv";
 
     document.body.appendChild(link);
 
@@ -1875,567 +1942,147 @@ function exportDashboardCSV() {
 
 
 /* =========================================================
-   33. TEMPERATURE, HUMIDITY & PRESSURE TREND CHARTS
+   33. LIGHT AND DARK MODE
    ========================================================= */
 
-let trendChartInstances = {
-    temperatureHumidity: null,
-    pressure: null
-};
+function applyTheme(theme) {
 
-let chartLibraryPromise = null;
+    document.documentElement.setAttribute(
+        "data-theme",
+        theme
+    );
 
+    const button = el("themeToggle");
 
-/* Load Chart.js */
+    if (button) {
 
-function ensureChartLibrary() {
+        button.textContent =
+            theme === "dark"
+                ? "☀️ Light Mode"
+                : "🌙 Dark Mode";
 
-    if (window.Chart) {
-        return Promise.resolve();
-    }
-
-    if (chartLibraryPromise) {
-        return chartLibraryPromise;
-    }
-
-    chartLibraryPromise = new Promise((resolve, reject) => {
-
-        const script = document.createElement("script");
-
-        script.src =
-            "https://cdn.jsdelivr.net/npm/chart.js";
-
-        script.onload = resolve;
-
-        script.onerror = () => {
-            reject(new Error("Unable to load Chart.js"));
-        };
-
-        document.head.appendChild(script);
-
-    });
-
-    return chartLibraryPromise;
-}
-
-
-/* Create chart section */
-
-function createTrendChartsSection() {
-
-    if (document.getElementById("windTrendCharts")) {
-        return;
-    }
-
-    const section = document.createElement("section");
-
-    section.id = "windTrendCharts";
-
-    section.innerHTML = `
-
-        <div class="trend-heading">
-            <div>
-                <h2>Sensor Analytics</h2>
-                <p>Historical environmental sensor readings</p>
-            </div>
-
-            <span class="trend-live">LIVE DATA</span>
-        </div>
-
-        <div class="trend-grid">
-
-            <div class="trend-card">
-
-                <h3>Temperature and Humidity Trend</h3>
-
-                <p>
-                    Temperature (°C) and Humidity (%)
-                </p>
-
-                <div class="trend-canvas">
-                    <canvas id="temperatureHumidityChart"></canvas>
-                </div>
-
-            </div>
-
-            <div class="trend-card">
-
-                <h3>Barometric Pressure Trend</h3>
-
-                <p>
-                    Atmospheric pressure (hPa)
-                </p>
-
-                <div class="trend-canvas">
-                    <canvas id="pressureTrendChart"></canvas>
-                </div>
-
-            </div>
-
-        </div>
-    `;
-
-    const style = document.createElement("style");
-
-    style.textContent = `
-
-        #windTrendCharts {
-            width: 100%;
-            margin: 28px 0;
-        }
-
-        .trend-heading {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 12px;
-            margin-bottom: 18px;
-        }
-
-        .trend-heading h2 {
-            margin: 0 0 5px;
-        }
-
-        .trend-heading p,
-        .trend-card p {
-            color: var(--muted, #8293a5);
-            font-size: 13px;
-            margin: 5px 0 15px;
-        }
-
-        .trend-live {
-            font-size: 11px;
-            font-weight: 700;
-            letter-spacing: 1px;
-            color: #16a6a0;
-        }
-
-        .trend-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 18px;
-        }
-
-        .trend-card {
-            min-width: 0;
-            padding: 20px;
-            border-radius: 16px;
-            background: var(--card, #ffffff);
-            border: 1px solid var(--line, #e1e7ed);
-            box-shadow: var(--shadow, 0 5px 20px rgba(0,0,0,.04));
-        }
-
-        .trend-card h3 {
-            margin: 0;
-            font-size: 16px;
-        }
-
-        .trend-canvas {
-            position: relative;
-            width: 100%;
-            height: 280px;
-        }
-
-        @media (max-width: 850px) {
-            .trend-grid {
-                grid-template-columns: 1fr;
-            }
-        }
-
-        @media (max-width: 500px) {
-            .trend-card {
-                padding: 14px;
-            }
-
-            .trend-canvas {
-                height: 230px;
-            }
-        }
-
-    `;
-
-    document.head.appendChild(style);
-
-    const main = document.querySelector("main");
-
-    if (main) {
-        main.appendChild(section);
-    } else {
-        document.body.appendChild(section);
-    }
-}
-
-
-/* Update both trend charts */
-
-
-async function updateTrendCharts(feeds) {
-
-    if (!feeds || feeds.length === 0) return;
-
-    createTrendChartsSection();
-
-    try {
-        await ensureChartLibrary();
-
-        // Keep records even when one sensor field is null
-        const records = feeds.filter(feed =>
-            feed.created_at &&
-            !Number.isNaN(new Date(feed.created_at).getTime())
-        );
-
-        if (records.length === 0) {
-            console.warn("No valid timestamp records.");
-            return;
-        }
-
-        const labels = records.map(feed =>
-            new Date(feed.created_at).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit"
-            })
-        );
-
-        // Process each sensor independently
-        const temperature = records.map(feed =>
-            numberValue(feed.field1)
-        );
-
-        const humidity = records.map(feed =>
-            numberValue(feed.field2)
-        );
-
-        const pressure = records.map(feed =>
-            numberValue(feed.field3)
-        );
-
-        // Temperature and Humidity Chart
-        const temperatureCanvas =
-            document.getElementById("temperatureHumidityChart");
-
-        if (temperatureCanvas) {
-
-            if (trendChartInstances.temperatureHumidity) {
-                trendChartInstances.temperatureHumidity.destroy();
-            }
-
-            trendChartInstances.temperatureHumidity =
-                new Chart(temperatureCanvas, {
-                    type: "line",
-
-                    data: {
-                        labels: labels,
-                        datasets: [
-                            {
-                                label: "Temperature (°C)",
-                                data: temperature,
-                                borderColor: "#e58b52",
-                                backgroundColor: "rgba(229,139,82,0.12)",
-                                borderWidth: 2,
-                                tension: 0.35,
-                                pointRadius: 2,
-                                spanGaps: true,
-                                yAxisID: "y"
-                            },
-                            {
-                                label: "Humidity (%)",
-                                data: humidity,
-                                borderColor: "#55a9d6",
-                                backgroundColor: "rgba(85,169,214,0.12)",
-                                borderWidth: 2,
-                                tension: 0.35,
-                                pointRadius: 2,
-                                spanGaps: true,
-                                yAxisID: "y1"
-                            }
-                        ]
-                    },
-
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-
-                        interaction: {
-                            mode: "index",
-                            intersect: false
-                        },
-
-                        plugins: {
-                            legend: {
-                                position: "top"
-                            }
-                        },
-
-                        scales: {
-                            x: {
-                                ticks: {
-                                    maxTicksLimit: 8
-                                }
-                            },
-
-                            y: {
-                                title: {
-                                    display: true,
-                                    text: "Temperature (°C)"
-                                }
-                            },
-
-                            y1: {
-                                position: "right",
-                                min: 0,
-                                max: 100,
-                                grid: {
-                                    drawOnChartArea: false
-                                },
-                                title: {
-                                    display: true,
-                                    text: "Humidity (%)"
-                                }
-                            }
-                        }
-                    }
-                });
-        }
-
-        // Pressure Chart
-        const pressureCanvas =
-            document.getElementById("pressureTrendChart");
-
-        if (pressureCanvas) {
-
-            if (trendChartInstances.pressure) {
-                trendChartInstances.pressure.destroy();
-            }
-
-            trendChartInstances.pressure =
-                new Chart(pressureCanvas, {
-                    type: "line",
-
-                    data: {
-                        labels: labels,
-                        datasets: [
-                            {
-                                label: "Pressure (hPa)",
-                                data: pressure,
-                                borderColor: "#5da99a",
-                                backgroundColor: "rgba(93,169,154,0.13)",
-                                borderWidth: 2,
-                                tension: 0.35,
-                                pointRadius: 2,
-                                spanGaps: true,
-                                fill: true
-                            },
-                            {
-                                label: "Reference (1013.25 hPa)",
-                                data: labels.map(() => 1013.25),
-                                borderColor: "#a5a5a5",
-                                borderWidth: 1,
-                                borderDash: [6, 5],
-                                pointRadius: 0,
-                                fill: false
-                            }
-                        ]
-                    },
-
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-
-                        interaction: {
-                            mode: "index",
-                            intersect: false
-                        },
-
-                        plugins: {
-                            legend: {
-                                position: "top"
-                            }
-                        },
-
-                        scales: {
-                            x: {
-                                ticks: {
-                                    maxTicksLimit: 8
-                                }
-                            },
-
-                            y: {
-                                title: {
-                                    display: true,
-                                    text: "Pressure (hPa)"
-                                }
-                            }
-                        }
-                    }
-                });
-        }
-
-        console.log("Trend charts updated.", {
-            records: records.length,
-            temperature,
-            humidity,
-            pressure
-        });
-
-    } catch (error) {
-        console.error("Trend chart error:", error);
-    }
-}
-
-
-/* =========================================================
-   34. THEME, SIDEBAR NAVIGATION & HEADER CONTROLS
-   ========================================================= */
-
-const THEME_STORAGE_KEY = "sensora-theme";
-
-function applyDashboardTheme(theme) {
-
-    const selectedTheme = theme === "light" ? "light" : "dark";
-
-    document.documentElement.setAttribute("data-theme", selectedTheme);
-    document.body.setAttribute("data-theme", selectedTheme);
-
-    const toggle = el("themeToggle");
-
-    if (toggle) {
-        toggle.innerHTML = selectedTheme === "dark"
-            ? '☀ <span>Light Mode</span>'
-            : '☾ <span>Dark Mode</span>';
-
-        toggle.setAttribute(
+        button.setAttribute(
             "aria-label",
-            selectedTheme === "dark"
+            theme === "dark"
                 ? "Switch to light mode"
                 : "Switch to dark mode"
         );
 
-        toggle.setAttribute("aria-pressed", String(selectedTheme === "dark"));
-    }
-
-    // Keep Chart.js text and grid colours readable in both themes.
-    if (window.Chart) {
-        const chartText = selectedTheme === "dark" ? "#b8c8dc" : "#64748b";
-        const chartGrid = selectedTheme === "dark"
-            ? "rgba(148, 170, 195, 0.16)"
-            : "rgba(100, 116, 139, 0.16)";
-
-        Chart.defaults.color = chartText;
-        Chart.defaults.borderColor = chartGrid;
-
-        Object.values(trendChartInstances).forEach(chart => {
-            if (chart) {
-                chart.options.color = chartText;
-                chart.options.scales = chart.options.scales || {};
-
-                Object.values(chart.options.scales).forEach(scale => {
-                    scale.ticks = scale.ticks || {};
-                    scale.ticks.color = chartText;
-                    scale.grid = scale.grid || {};
-                    scale.grid.color = chartGrid;
-                    if (scale.title) {
-                        scale.title.color = chartText;
-                    }
-                });
-
-                if (chart.options.plugins && chart.options.plugins.legend) {
-                    chart.options.plugins.legend.labels =
-                        chart.options.plugins.legend.labels || {};
-                    chart.options.plugins.legend.labels.color = chartText;
-                }
-
-                chart.update("none");
-            }
-        });
+        button.setAttribute(
+            "aria-pressed",
+            theme === "dark"
+                ? "true"
+                : "false"
+        );
     }
 }
 
 function setupThemeToggle() {
 
-    let savedTheme = "dark";
+    const button = el("themeToggle");
 
-    try {
-        const storedTheme = localStorage.getItem(THEME_STORAGE_KEY);
-
-        if (storedTheme === "light" || storedTheme === "dark") {
-            savedTheme = storedTheme;
-        }
-    } catch (error) {
-        console.warn("Unable to read saved theme preference.", error);
+    if (!button) {
+        console.error("WINDMON: Theme button not found.");
+        return;
     }
 
-    applyDashboardTheme(savedTheme);
+    let theme = "light";
 
-    const toggle = el("themeToggle");
+    try {
 
-    if (!toggle) return;
+        const saved =
+            localStorage.getItem("windmon-theme");
 
-    toggle.addEventListener("click", () => {
+        if (saved === "light" || saved === "dark") {
+            theme = saved;
+        }
 
-        const currentTheme =
-            document.documentElement.getAttribute("data-theme") || "dark";
+    } catch (error) {
+        console.warn("Unable to load theme preference.", error);
+    }
 
-        const nextTheme = currentTheme === "dark" ? "light" : "dark";
+    applyTheme(theme);
 
-        applyDashboardTheme(nextTheme);
+    button.addEventListener("click", () => {
+
+        const current =
+            document.documentElement.getAttribute("data-theme") ||
+            "light";
+
+        const next =
+            current === "light"
+                ? "dark"
+                : "light";
+
+        applyTheme(next);
 
         try {
-            localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+
+            localStorage.setItem(
+                "windmon-theme",
+                next
+            );
+
         } catch (error) {
             console.warn("Unable to save theme preference.", error);
         }
     });
 }
 
-function setupSidebarNavigation() {
 
-    const links = document.querySelectorAll(".sidebar-nav .nav-link");
+/* =========================================================
+   34. UPDATE ALL DASHBOARD COMPONENTS
+   ========================================================= */
 
-    links.forEach(link => {
+function updateDashboardDisplay(feeds) {
 
-        link.addEventListener("click", event => {
-
-            const targetSelector = link.getAttribute("href");
-
-            if (!targetSelector || !targetSelector.startsWith("#")) return;
-
-            const target = document.querySelector(targetSelector);
-
-            if (!target) return;
-
-            event.preventDefault();
-
-            target.scrollIntoView({
-                behavior: "smooth",
-                block: "start"
-            });
-
-            links.forEach(item => item.classList.remove("active"));
-            link.classList.add("active");
-        });
-    });
-}
-
-function setupHeaderControls() {
-
-    const refreshButton = el("refreshButton");
-
-    if (refreshButton) {
-        refreshButton.addEventListener("click", () => {
-            refreshDashboard();
-        });
+    if (!feeds || feeds.length === 0) {
+        return;
     }
 
-    const exportButton = el("exportCsv");
+    latestFeeds = feeds;
 
-    if (exportButton) {
-        exportButton.addEventListener("click", exportDashboardCSV);
-    }
+    const latest = feeds[feeds.length - 1];
+
+    // Wind compass and vane
+    updateWindDisplay(
+        detectWindDirection(latest)
+    );
+
+    updateVaneStatus(latest);
+
+    // Environmental sensor cards
+    updateEnvironmentalMetrics(feeds);
+
+    // Min, average, max and charts
+    updateSensorStatistics(feeds);
+
+    // Connection and timestamps
+    updateDeviceStatus(latest);
+    updateTimestamp(latest);
+
+    // Wi-Fi and upload information
+    updateWiFi(feeds);
+    updateUploadStatus(feeds);
+
+    // Reporting period
+    updateStationUptime(feeds);
+
+    // QNH and diagnostics
+    updateQNH(feeds);
+    updateDiagnostics(feeds);
+
+    // Record count and observations
+    updateRecordCount(feeds);
+    updateObservations(feeds);
+
+    // Battery and firmware
+    updateBatteryTelemetry(feeds);
 }
 
 
 /* =========================================================
-   34. DASHBOARD INITIALIZATION & AUTO REFRESH
+   35. REFRESH DASHBOARD
    ========================================================= */
 
 async function refreshDashboard() {
@@ -2444,82 +2091,126 @@ async function refreshDashboard() {
 
     isRefreshing = true;
 
+    const refreshButton =
+        el("refreshButton");
+
+    if (refreshButton) {
+
+        refreshButton.disabled = true;
+
+        refreshButton.classList.add("loading");
+    }
+
     try {
 
-        // Get latest records from ThingSpeak
-        const feeds = await fetchThingSpeakData();
+        const feeds =
+            await fetchThingSpeakData();
 
         if (!feeds || feeds.length === 0) {
-            throw new Error("No ThingSpeak records available.");
+
+            throw new Error(
+                "No sensor records found in ThingSpeak."
+            );
         }
 
-        // Save records globally
-        latestFeeds = feeds;
+        await refreshStationHealth(feeds);
+        updateDashboardDisplay(feeds);
 
-        // Get latest sensor record
-        const latest = feeds[feeds.length - 1];
-
-        // Update existing dashboard components
-        const direction = detectWindDirection(latest);
-
-        updateWindDisplay(direction);
-        updateVaneStatus(latest);
-
-        updateSensorStatistics(feeds);
-        updateEnvironmentalMetrics(feeds);
-
-        updateDeviceStatus(latest);
-        updateTimestamp(latest);
-
-        updateWiFi(feeds);
-        updateUploadStatus(feeds);
-        updateStationUptime(feeds);
-
-        updateQNH(feeds);
-        updateDiagnostics(feeds);
-        updateRecordCount(feeds);
-        updateObservations(feeds);
-
-        updateBatteryTelemetry(feeds);
-
-        // Update the two new trend charts
-        await updateTrendCharts(feeds);
-
-        console.log("Dashboard updated successfully.");
+        console.log(
+            "WINDMON dashboard updated successfully.",
+            {
+                thingSpeakRecords: feeds.length,
+                expectedSampleSlots:
+                    feeds.length * SAMPLES_PER_UPLOAD,
+                samplingIntervalMinutes:
+                    SAMPLING_INTERVAL_MINUTES,
+                uploadIntervalMinutes:
+                    UPLOAD_INTERVAL_MINUTES
+            }
+        );
 
     } catch (error) {
 
         console.error(
-            "Dashboard refresh error:",
+            "WINDMON dashboard error:",
             error
+        );
+
+        setText(
+            "updated",
+            error.name === "AbortError"
+                ? "Request timeout. Check connection."
+                : error.message
+        );
+
+        setText(
+            "deviceStatus",
+            "CONNECTION ERROR"
+        );
+
+        setText(
+            "stationStatus",
+            "Connection Error"
         );
 
     } finally {
 
-        isRefreshing = false;
+        if (refreshButton) {
 
+            refreshButton.disabled = false;
+
+            refreshButton.classList.remove("loading");
+        }
+
+        isRefreshing = false;
     }
 }
 
 
 /* =========================================================
-   35. INITIALIZE SENSORA DASHBOARD
+   36. INITIALIZE DASHBOARD
    ========================================================= */
 
-function initializeDashboard() {
+function setupDashboardButtons() {
 
-    // Initialize dashboard settings and redesigned interface
-    setupThemeToggle();
-    setupSidebarNavigation();
-    setupHeaderControls();
+    const refreshButton =
+        el("refreshButton");
 
-    setupQNH();
+    const exportButton =
+        el("exportCsv");
+
+    if (refreshButton) {
+
+        refreshButton.addEventListener(
+            "click",
+            refreshDashboard
+        );
+    }
+
+    if (exportButton) {
+
+        exportButton.addEventListener(
+            "click",
+            exportDashboardCSV
+        );
+    }
+
     setupDiodeCorrection();
+    setupQNH();
+}
 
-    // Load data immediately
+function initDashboard() {
+
+    console.log(
+        "WINDMON Dashboard Initializing..."
+    );
+
+    setupThemeToggle();
+
+    setupDashboardButtons();
+
     refreshDashboard();
 
-    // Refresh every 10 seconds
     if (refreshTimer !== null) {
         clearInterval(refreshTimer);
     }
@@ -2529,32 +2220,32 @@ function initializeDashboard() {
         REFRESH_INTERVAL
     );
 
+    // Keep the upload countdown and station uptime ticking every second.
+    setInterval(updateStationLiveTimer, 1000);
+
+    console.log(
+        "WINDMON Dashboard Initialized Successfully."
+    );
 }
 
 
-/* Start dashboard after page loads */
+/* =========================================================
+   37. START WINDMON
+   ========================================================= */
 
 if (document.readyState === "loading") {
 
     document.addEventListener(
         "DOMContentLoaded",
-        initializeDashboard
+        initDashboard
     );
 
 } else {
 
-    initializeDashboard();
-
+    initDashboard();
 }
 
-/* =========================================================
-   36. END OF SENSORA DASHBOARD
-   ========================================================= */
-
-console.log("SENSORA Dashboard JavaScript Loaded");
 
 /* =========================================================
-   35. END OF SENSORA DASHBOARD
+   END OF WINDMON DASHBOARD
    ========================================================= */
-
-console.log("SENSORA Dashboard JavaScript Loaded");
