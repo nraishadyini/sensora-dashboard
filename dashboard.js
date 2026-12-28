@@ -269,10 +269,8 @@ function updateStationLiveTimer() {
     const elapsed = Math.max(0, (now - latestMs) / 1000);
     const expected = stationHealth?.expectedIntervalSec || EXPECTED_UPLOAD_SECONDS;
     const remaining = expected - elapsed;
-    const remainingWhole = Math.max(0, Math.ceil(remaining));
-    const countdown = `${String(Math.floor(remainingWhole / 60)).padStart(2, "0")}:${String(remainingWhole % 60).padStart(2, "0")}`;
     const nextText = remaining > 0
-        ? `Online · in ${countdown}`
+        ? `Online · in 00:${String(Math.ceil(remaining)).padStart(2, "0")}`
         : elapsed <= expected + 90
             ? `Upload due (+${Math.round(elapsed - expected)}s)`
             : elapsed <= expected * 2 + 120
@@ -1097,14 +1095,7 @@ function updateWiFi(feeds) {
 function updateUploadStatus(feeds) {
     if (!feeds || !feeds.length) return;
     const latest = feeds[feeds.length - 1];
-    const stamp = new Date(latest.created_at);
-    const elapsedSec = Math.max(0, Math.round((Date.now() - stamp.getTime()) / 1000));
-    const ageText = elapsedSec < 60
-        ? `${elapsedSec}s ago`
-        : elapsedSec < 3600
-            ? `${Math.floor(elapsedSec / 60)}m ago`
-            : `${Math.floor(elapsedSec / 3600)}h ${Math.floor((elapsedSec % 3600) / 60)}m ago`;
-    setText("uploadLast", `Last: ${stamp.toLocaleTimeString("en-MY", { hour: "2-digit", minute: "2-digit" })} (${ageText})`);
+    setText("uploadLast", `Last: ${getLocalTime(latest.created_at)}`);
     updateStationLiveTimer();
 }
 
