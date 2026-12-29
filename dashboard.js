@@ -1,12 +1,6 @@
 "use strict";
 
 /* =========================================================
-   WINDMON - UMT WIND OBSERVATORY
-   1-minute sampling / 10-minute average upload dashboard
-   ========================================================= */
-
-
-/* =========================================================
    1. CONFIGURATION
    ========================================================= */
 
@@ -1123,7 +1117,7 @@ function setupQNH() {
     try {
 
         const saved =
-            localStorage.getItem("windmon-qnh");
+            localStorage.getItem("sensora-qnh");
 
         if (saved && validNumber(saved)) {
             input.value = saved;
@@ -1137,7 +1131,7 @@ function setupQNH() {
 
         try {
             localStorage.setItem(
-                "windmon-qnh",
+                "sensora-qnh",
                 input.value
             );
         } catch (error) {
@@ -1920,7 +1914,7 @@ function exportDashboardCSV() {
     const link = document.createElement("a");
 
     link.href = url;
-    link.download = "WINDMON_10_Minute_Average_Data.csv";
+    link.download = "sensora_10_Minute_Average_Data.csv";
 
     document.body.appendChild(link);
 
@@ -1973,7 +1967,7 @@ function setupThemeToggle() {
     const button = el("themeToggle");
 
     if (!button) {
-        console.error("WINDMON: Theme button not found.");
+        console.error("sensora: Theme button not found.");
         return;
     }
 
@@ -1982,7 +1976,7 @@ function setupThemeToggle() {
     try {
 
         const saved =
-            localStorage.getItem("windmon-theme");
+            localStorage.getItem("sensora-theme");
 
         if (saved === "light" || saved === "dark") {
             theme = saved;
@@ -2010,7 +2004,7 @@ function setupThemeToggle() {
         try {
 
             localStorage.setItem(
-                "windmon-theme",
+                "sensora-theme",
                 next
             );
 
@@ -2027,7 +2021,7 @@ function setupThemeToggle() {
    33A. SENSOR ANALYTICS CHARTS
    ========================================================= */
 
-let windmonTrendCharts = {
+let sensoraTrendCharts = {
     temperatureHumidity: null,
     pressure: null
 };
@@ -2071,10 +2065,10 @@ function updateSensorTrendCharts(feeds) {
         }
     };
 
-    if (windmonTrendCharts.temperatureHumidity) {
-        windmonTrendCharts.temperatureHumidity.destroy();
+    if (sensoraTrendCharts.temperatureHumidity) {
+        sensoraTrendCharts.temperatureHumidity.destroy();
     }
-    windmonTrendCharts.temperatureHumidity = new Chart(tempCanvas.getContext("2d"), {
+    sensoraTrendCharts.temperatureHumidity = new Chart(tempCanvas.getContext("2d"), {
         type: "line",
         data: {
             labels,
@@ -2093,10 +2087,10 @@ function updateSensorTrendCharts(feeds) {
         }
     });
 
-    if (windmonTrendCharts.pressure) {
-        windmonTrendCharts.pressure.destroy();
+    if (sensorarendCharts.pressure) {
+        sensoraTrendCharts.pressure.destroy();
     }
-    windmonTrendCharts.pressure = new Chart(pressureCanvas.getContext("2d"), {
+    sensoraTrendCharts.pressure = new Chart(pressureCanvas.getContext("2d"), {
         type: "line",
         data: {
             labels,
@@ -2317,7 +2311,7 @@ function initDashboard() {
 
 
 /* =========================================================
-   37. START WINDMON
+   37. START SENSORA
    ========================================================= */
 
 if (document.readyState === "loading") {
@@ -2332,7 +2326,3 @@ if (document.readyState === "loading") {
     initDashboard();
 }
 
-
-/* =========================================================
-   END OF WINDMON DASHBOARD
-   ========================================================= */
