@@ -279,6 +279,8 @@ const nextText = remaining > 0
             ? `Delayed (+${formatDurationSeconds(elapsed - expected)})`
             : `Offline (${formatDurationSeconds(elapsed)} ago)`;
 
+    setText("nextUpload", nextText);
+
     const progress = el("uploadProgress");
     if (progress) progress.style.width = `${Math.min(100, elapsed / expected * 100)}%`;
 
@@ -2094,7 +2096,7 @@ function updateSensorTrendCharts(feeds) {
         }
     });
 
-    if (sensorarendCharts.pressure) {
+    if (sensoraTrendCharts.pressure) {
         sensoraTrendCharts.pressure.destroy();
     }
     sensoraTrendCharts.pressure = new Chart(pressureCanvas.getContext("2d"), {
@@ -2205,7 +2207,7 @@ async function refreshDashboard() {
         updateDashboardDisplay(feeds);
 
         console.log(
-            "WINDMON dashboard updated successfully.",
+            "SENSORA dashboard updated successfully.",
             {
                 thingSpeakRecords: feeds.length,
                 expectedSampleSlots:
@@ -2220,7 +2222,7 @@ async function refreshDashboard() {
     } catch (error) {
 
         console.error(
-            "WINDMON dashboard error:",
+            "SENSORA dashboard error:",
             error
         );
 
@@ -2290,7 +2292,7 @@ function setupDashboardButtons() {
 function initDashboard() {
 
     console.log(
-        "WINDMON Dashboard Initializing..."
+        "SENSORA Dashboard Initializing..."
     );
 
     setupThemeToggle();
@@ -2312,7 +2314,7 @@ function initDashboard() {
     setInterval(updateStationLiveTimer, 1000);
 
     console.log(
-        "WINDMON Dashboard Initialized Successfully."
+        "SENSORA Dashboard Initialized Successfully."
     );
 }
 
@@ -2332,4 +2334,3 @@ if (document.readyState === "loading") {
 
     initDashboard();
 }
-
