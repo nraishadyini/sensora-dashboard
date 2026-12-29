@@ -263,14 +263,21 @@ function updateStationLiveTimer() {
     const elapsed = Math.max(0, (now - latestMs) / 1000);
     const expected = stationHealth?.expectedIntervalSec || EXPECTED_UPLOAD_SECONDS;
     const remaining = expected - elapsed;
-    const nextText = remaining > 0
-        ? `Online · in 00:${String(Math.ceil(remaining)).padStart(2, "0")}`
-        : elapsed <= expected + 90
-            ? `Upload due (+${Math.round(elapsed - expected)}s)`
-            : elapsed <= expected * 2 + 120
-                ? `Delayed (+${formatDurationSeconds(elapsed - expected)})`
-                : `Offline (${formatDurationSeconds(elapsed)} ago)`;
-    setText("nextUpload", nextText);
+const remainingWhole = Math.max(0, Math.ceil(remaining));
+
+const minutes = Math.floor(remainingWhole / 60);
+const seconds = remainingWhole % 60;
+
+const countdown =
+    `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+
+const nextText = remaining > 0
+    ? `Online · in ${countdown}`
+    : elapsed <= expected + 90
+        ? `Upload due (+${Math.round(elapsed - expected)}s)`
+        : elapsed <= expected * 2 + 120
+            ? `Delayed (+${formatDurationSeconds(elapsed - expected)})`
+            : `Offline (${formatDurationSeconds(elapsed)} ago)`;
 
     const progress = el("uploadProgress");
     if (progress) progress.style.width = `${Math.min(100, elapsed / expected * 100)}%`;
