@@ -356,7 +356,9 @@ async function fetchThingSpeakData() {
 
 function detectWindDirection(data) {
 
-    // Keep a consistent compass order when more than one sensor is active.
+    // Priority when multiple sensors are active:
+    // North > East > South > West.
+    // Return only ONE direction for the compass and observation table.
     const sensors = [
         { label: "North", angle: 0, field: FIELDS.north },
         { label: "East", angle: 90, field: FIELDS.east },
@@ -364,28 +366,15 @@ function detectWindDirection(data) {
         { label: "West", angle: 270, field: FIELDS.west }
     ];
 
-    const active = sensors.filter(sensor => {
+    for (const sensor of sensors) {
         const value = numberValue(data[sensor.field]);
-        return value !== null && value > 0;
-    });
-
-    if (active.length === 0) {
-        return null;
+        if (value !== null && value > 0) {
+            return sensor;
+        }
     }
 
-    if (active.length > 1) {
-        const labels = active.map(sensor => sensor.label);
-        return {
-            label: labels.join(" + "),
-            directions: labels,
-            angle: null,
-            multiple: true
-        };
-    }
-
-    return active[0];
+    return null;
 }
-
 
 /* =========================================================
    6. UPDATE WIND COMPASS
@@ -396,10 +385,8 @@ function updateWindDisplay(direction) {
     const needle = el("needle");
 
     if (!direction) {
-
         setText("compassValue", "--°");
         setText("compassLabel", "NO WIND SIGNAL");
-
         setText(
             "windNote",
             "No active wind direction sensor detected."
@@ -408,56 +395,21 @@ function updateWindDisplay(direction) {
         if (needle) {
             needle.style.transform =
                 "translate(-50%, -50%) rotate(-90deg)";
-
             needle.style.opacity = "0.3";
         }
-
         return;
     }
 
-    if (direction.multiple) {
-
-        // Show the actual active directions instead of the generic
-        // "MULTIPLE SIGNALS" message. No single compass angle is claimed.
-        setText("compassValue", "--°");
-        setText("compassLabel", direction.label.toUpperCase());
-
-        setText(
-            "windNote",
-            `Active wind direction sensors: ${direction.label}`
-        );
-
-        if (needle) {
-            needle.style.opacity = "0.3";
-        }
-
-        return;
-    }
-
-    setText(
-        "compassValue",
-        `${direction.angle}°`
-    );
-
-        setText(
-        "compassLabel",
-        direction.label.toUpperCase()
-    );
-
-    setText(
-        "windNote",
-        `Detected wind direction: ${direction.label}`
-    );
+    setText("compassValue", `${direction.angle}°`);
+    setText("compassLabel", direction.label.toUpperCase());
+    setText("windNote", `Detected wind direction: ${direction.label}`);
 
     if (needle) {
-
         needle.style.transform =
             `translate(-50%, -50%) rotate(${direction.angle - 90}deg)`;
-
         needle.style.opacity = "1";
     }
 }
-
 
 /* =========================================================
    7. UPDATE VANE SENSOR STATUS
