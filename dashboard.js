@@ -356,33 +356,16 @@ async function fetchThingSpeakData() {
 
 function detectWindDirection(data) {
 
+    // Keep a consistent compass order when more than one sensor is active.
     const sensors = [
-        {
-            label: "South",
-            angle: 180,
-            field: FIELDS.south
-        },
-        {
-            label: "West",
-            angle: 270,
-            field: FIELDS.west
-        },
-        {
-            label: "North",
-            angle: 0,
-            field: FIELDS.north
-        },
-        {
-            label: "East",
-            angle: 90,
-            field: FIELDS.east
-        }
+        { label: "North", angle: 0, field: FIELDS.north },
+        { label: "East", angle: 90, field: FIELDS.east },
+        { label: "South", angle: 180, field: FIELDS.south },
+        { label: "West", angle: 270, field: FIELDS.west }
     ];
 
     const active = sensors.filter(sensor => {
-
         const value = numberValue(data[sensor.field]);
-
         return value !== null && value > 0;
     });
 
@@ -391,8 +374,10 @@ function detectWindDirection(data) {
     }
 
     if (active.length > 1) {
+        const labels = active.map(sensor => sensor.label);
         return {
-            label: "Multiple Signals",
+            label: labels.join(" + "),
+            directions: labels,
             angle: null,
             multiple: true
         };
@@ -432,12 +417,14 @@ function updateWindDisplay(direction) {
 
     if (direction.multiple) {
 
+        // Show the actual active directions instead of the generic
+        // "MULTIPLE SIGNALS" message. No single compass angle is claimed.
         setText("compassValue", "--°");
-        setText("compassLabel", "MULTIPLE SIGNALS");
+        setText("compassLabel", direction.label.toUpperCase());
 
         setText(
             "windNote",
-            "More than one direction sensor is active."
+            `Active wind direction sensors: ${direction.label}`
         );
 
         if (needle) {
@@ -1310,7 +1297,7 @@ function updateObservations(feeds) {
 
             const heading = direction
                 ? direction.multiple
-                    ? "Multiple"
+                    ? direction.label
                     : `${direction.label} (${direction.angle}°)`
                 : "No signal";
 
